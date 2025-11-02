@@ -48,8 +48,9 @@ function ChatPageInner() {
         socketRef.current = io();
 
         socketRef.current.on("connect", () => {
-            if (username) socketRef.current.emit("register-user", username);
+            if (username) socketRef.current.emit("register_user", username);
         });
+
         socketRef.current.on("joined", (data) => {
             setChat((prev) => [
                 ...prev,
@@ -58,14 +59,14 @@ function ChatPageInner() {
             setConnected(true);
         });
 
-        socketRef.current.on("receive-message", (data) => {
+        socketRef.current.on("receive_message", (data) => {
             if (
-                (data.from === recipient && data.to === username) ||
-                (data.from === username && data.to === recipient)
+                (data.sender === recipient && data.receiver === username) ||
+                (data.sender === username && data.receiver === recipient)
             ) {
                 setChat((prev) => [
                     ...prev,
-                    { from: data.from, text: data.text, time: data.time || new Date().toISOString() }
+                    { from: data.sender, text: data.text, time: data.time || new Date().toISOString() }
                 ]);
             }
         });
@@ -86,8 +87,9 @@ function ChatPageInner() {
             return;
         }
 
+        // ✅ use /api/messages (plural)
         const res = await fetch(
-            `/api/message?user1=${encodeURIComponent(username)}&user2=${encodeURIComponent(recipient)}`
+            `/api/messages?user1=${encodeURIComponent(username)}&user2=${encodeURIComponent(recipient)}`
         );
         if (res.ok) {
             const history = await res.json();
@@ -113,16 +115,17 @@ function ChatPageInner() {
 
     const sendMessage = async () => {
         if (!connected || !message.trim()) return;
-        const msg = { from: username, to: recipient, text: message, time: new Date().toISOString() };
+        const msg = { sender: username, receiver: recipient, text: message, time: new Date().toISOString() };
 
+        // still store via /api/message (singular)
         const res = await fetch("/api/message", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(msg),
+            body: JSON.stringify({ from: username, to: recipient, text: message }),
         });
 
         if (res.ok) {
-            socketRef.current.emit("send-message", msg);
+            socketRef.current.emit("send_message", msg);
             setMessage("");
         } else {
             const data = await res.json();

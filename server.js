@@ -8,9 +8,7 @@ import { Server } from "socket.io";
 import { MongoClient } from "mongodb";
 
 const dev = process.env.NODE_ENV !== "production";
-// ✅ Use Render's PORT or fallback to 3000
 const port = process.env.PORT || 3000;
-// ✅ Bind to 0.0.0.0 so it's accessible externally
 const hostname = "0.0.0.0";
 
 // MongoDB client reuse
@@ -40,21 +38,27 @@ app.prepare().then(() => {
         cors: { origin: "*" },
     });
 
+    // Spec: users map { username: socket.id }
+    const users = {};
+
     io.on("connection", (socket) => {
         console.log("✅ Socket connected:", socket.id);
 
-        socket.on("register-user", (username) => {
+        // Spec: register_user
+        socket.on("register_user", (username) => {
             socket.username = username;
+            users[username] = socket.id;
+            console.log(`Registered ${username} -> ${socket.id}`);
         });
 
-        // JOIN: validate recipient exists in MongoDB before confirming
+        // Optional: validate recipient exists (your join flow kept)
         socket.on("join", async ({ from, to }) => {
             try {
                 const c = await clientPromise;
                 const db = c.db("chatapp");
-                const users = db.collection("users");
+                const usersCol = db.collection("users");
 
-                const recipientExists = await users.findOne({ username: to });
+                const recipientExists = await usersCol.findOne({ username: to });
                 if (!recipientExists) {
                     socket.emit("error-message", { text: `Recipient ${to} is not registered` });
                     return;
@@ -67,13 +71,51 @@ app.prepare().then(() => {
             }
         });
 
-        // Real-time relay (DB write is handled by /api/message)
-        socket.on("send-message", ({ from, to, text }) => {
-            io.emit("receive-message", { from, to, text });
+        // Spec: send_message → store + private emit receive_message
+        socket.on("send_message", async ({ sender, receiver, text, time }) => {
+            const msg = {
+                sender,
+                receiver,
+                text,
+                timestamp: time ? new Date(time) : new Date(),
+            };
+
+            // Store in DB (spec requires storage)
+            try {
+                const c = await clientPromise;
+                const db = c.db("chatapp");
+                const messagesCol = db.collection("messages");
+                await messagesCol.insertOne(msg);
+            } catch (err) {
+                console.error("DB insert error:", err);
+            }
+
+            // Send to receiver if online
+            const receiverSocketId = users[receiver];
+            if (receiverSocketId) {
+                io.to(receiverSocketId).emit("receive_message", {
+                    sender,
+                    text,
+                    time: msg.timestamp.toISOString(),
+                });
+            }
+
+            // Echo back to sender so they see it instantly
+            socket.emit("receive_message", {
+                sender,
+                text,
+                time: msg.timestamp.toISOString(),
+            });
+        });
+
+        socket.on("disconnect", () => {
+            if (socket.username && users[socket.username]) {
+                delete users[socket.username];
+                console.log(`User ${socket.username} disconnected`);
+            }
         });
     });
 
-    // ✅ Listen on process.env.PORT and 0.0.0.0
     httpServer.listen(port, hostname, () => {
         console.log(`🚀 Ready on http://${hostname}:${port}`);
     });
